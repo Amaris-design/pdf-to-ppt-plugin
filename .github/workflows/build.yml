@@ -1,0 +1,114 @@
+# ===================================================================
+# PDF → PPT 转换器 — 自动构建 & 发布
+# ===================================================================
+# 触发方式:
+#   1. push 到 main 分支 → 自动构建 macOS .app + Windows .exe
+#   2. 推送标签 v*       → 构建后自动创建 GitHub Release
+#   3. 手动触发 (Actions 页面点 "Run workflow")
+# ===================================================================
+
+name: Build and Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+jobs:
+  # ── 1. 构建 ──────────────────────────────────────────────────
+  build:
+    name: 🏗 ${{ matrix.os == 'macos-latest' && 'macOS' || 'Windows' }}
+    strategy:
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      # ── macOS 构建 ──
+      - name: Build PDF to PPT.app (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          pyinstaller --windowed --onedir \
+            --name "PDF to PPT" \
+            --add-data "scripts:scripts" \
+            --strip \
+            app.py
+          # 压缩 .app 方便 Release 下载
+          cd dist
+          zip -r "../PDF-to-PPT-macOS.zip" "PDF to PPT.app"
+
+      # ── Windows 构建 ──
+      - name: Build PDF-to-PPT.exe (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          pyinstaller --noconsole --onefile \
+            --name "PDF-to-PPT" \
+            --add-data "scripts;scripts" \
+            --strip \
+            app.py
+
+      # ── 上传构建产物 ──
+      - name: Upload macOS artifact
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: PDF-to-PPT-macOS
+          path: PDF-to-PPT-macOS.zip
+          compression-level: 0  # 已经是 zip，不重复压缩
+
+      - name: Upload Windows artifact
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: PDF-to-PPT-Windows
+          path: dist/PDF-to-PPT.exe
+
+  # ── 2. 发布 Release ───────────────────────────────────────────
+  # 仅在推送标签时执行 (如 git tag v1.0.0 && git push --tags)
+  release:
+    name: 📦 Create Release
+    needs: [build]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+
+      - name: Prepare release assets
+        run: |
+          mkdir -p release-assets
+          if [ -d "PDF-to-PPT-macOS" ]; then
+            cp PDF-to-PPT-macOS/*.zip release-assets/
+          fi
+          if [ -d "PDF-to-PPT-Windows" ]; then
+            cp PDF-to-PPT-Windows/*.exe release-assets/
+          fi
+          echo "=== Release assets ==="
+          ls -lh release-assets/
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true
